@@ -26,67 +26,87 @@ const PublicRoute = ({ children }) => {
   return !user ? children : <Navigate to="/" />;
 };
 
+// src/App.js - Updated AppContent function
 function AppContent() {
   const [records, setRecords] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [dataLoading, setDataLoading] = useState(true);
   const [error, setError] = useState(null);
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth(); // Get auth loading state
 
-  // Load records from backend on component mount or when user changes
+  // Load records from backend when user changes
   useEffect(() => {
     if (user) {
+      console.log('User authenticated, loading records...');
       loadRecords();
     } else {
+      console.log('No user, clearing records...');
       setRecords([]);
-      setLoading(false);
+      setDataLoading(false);
+      setError(null);
     }
   }, [user]);
 
   const loadRecords = async () => {
     try {
-      setLoading(true);
-      const response = await ApiService.getRecords();
-      const normalizedRecords = normalizeRecords(response.data);
-      setRecords(normalizedRecords);
+      console.log('Loading records from API...');
+      setDataLoading(true);
       setError(null);
+      
+      const response = await ApiService.getRecords();
+      console.log('API response received:', response);
+      
+      const normalizedRecords = normalizeRecords(response.data);
+      console.log('Normalized records:', normalizedRecords);
+      
+      setRecords(normalizedRecords);
+      
+      // Also update localStorage as backup
+      localStorage.setItem('scrapRecords', JSON.stringify(normalizedRecords));
+      
     } catch (err) {
-      console.error('Error loading records:', err);
-      setError('Failed to load records. Using local storage as fallback.');
+      console.error('Error loading records from API:', err);
+      setError('Failed to load records from server. Using local storage data.');
+      
       // Fallback to localStorage
-      const savedRecords = localStorage.getItem('scrapRecords');
-      if (savedRecords) {
-        const parsedRecords = JSON.parse(savedRecords);
-        const normalizedRecords = normalizeRecords(parsedRecords);
-        setRecords(normalizedRecords);
-      } else {
+      try {
+        const savedRecords = localStorage.getItem('scrapRecords');
+        if (savedRecords) {
+          console.log('Using localStorage fallback...');
+          const parsedRecords = JSON.parse(savedRecords);
+          const normalizedRecords = normalizeRecords(parsedRecords);
+          setRecords(normalizedRecords);
+        } else {
+          console.log('No localStorage data available');
+          setRecords([]);
+        }
+      } catch (storageError) {
+        console.error('Error accessing localStorage:', storageError);
         setRecords([]);
       }
     } finally {
-      setLoading(false);
+      setDataLoading(false);
     }
   };
 
   const addRecord = async (newRecord) => {
     try {
-      console.log('App.js: Received newRecord:', newRecord); // Debug log
+      console.log('Adding new record:', newRecord);
       
-      // Prepare data for backend - USE SNAKE_CASE FROM RecordForm
+      // Prepare data for backend
       const recordData = {
-        item_name: newRecord.item_name || newRecord.itemName, // Handle both formats
+        item_name: newRecord.item_name || newRecord.itemName,
         weight: parseFloat(newRecord.weight),
-        supplier_name: newRecord.supplier_name || newRecord.supplierName, // Handle both formats
-        transaction_date: newRecord.transaction_date || newRecord.transactionDate // Handle both formats
+        supplier_name: newRecord.supplier_name || newRecord.supplierName,
+        transaction_date: newRecord.transaction_date || newRecord.transactionDate
       };
 
       // Handle item-specific fields
       if (recordData.item_name === 'Pot') {
-        // For Pot, use amount field
         recordData.amount = parseFloat(newRecord.amount) || 0;
-        recordData.price_per_kg = 0; // Set to 0 for Pot
+        recordData.price_per_kg = 0;
       } else {
-        // For other items, use price per kg
         recordData.price_per_kg = parseFloat(newRecord.price_per_kg || newRecord.pricePerKg || 0);
-        recordData.amount = 0; // Set to 0 for non-Pot items
+        recordData.amount = 0;
       }
 
       // Calculate total amount
@@ -96,22 +116,28 @@ function AppContent() {
         recordData.total_amount = recordData.weight * recordData.price_per_kg;
       }
 
-      console.log('App.js: Sending to backend:', recordData); // Debug log
+      console.log('Sending to backend:', recordData);
 
       const response = await ApiService.createRecord(recordData);
       
-      // Normalize the response before adding to state
+      // Normalize the response
       const normalizedRecord = normalizeRecord({
         ...response.data,
-        transaction_date: recordData.transaction_date // Ensure transaction date is preserved
+        transaction_date: recordData.transaction_date
       });
+      
+      // Update state
       setRecords(prev => [...prev, normalizedRecord]);
+      
+      // Update localStorage
+      const updatedRecords = [...records, normalizedRecord];
+      localStorage.setItem('scrapRecords', JSON.stringify(updatedRecords));
 
       return response.data;
     } catch (err) {
       console.error('Error creating record:', err);
       
-      // Fallback to localStorage
+      // Fallback: Add to local state and localStorage
       const recordWithId = {
         ...newRecord,
         id: Date.now().toString(),
@@ -119,12 +145,11 @@ function AppContent() {
           `${(newRecord.transaction_date || newRecord.transactionDate)}T00:00:00.000Z` :
           new Date().toISOString()
       };
+      
       const normalizedRecord = normalizeRecord(recordWithId);
-      
-      setRecords(prev => [...prev, normalizedRecord]);
-      
-      // Update localStorage with normalized records
       const updatedRecords = [...records, normalizedRecord];
+      
+      setRecords(updatedRecords);
       localStorage.setItem('scrapRecords', JSON.stringify(updatedRecords));
       
       throw err;
@@ -134,40 +159,72 @@ function AppContent() {
   const deleteRecord = async (id) => {
     try {
       await ApiService.deleteRecord(id);
-      setRecords(prev => prev.filter(record => record.id !== id));
       
-      // Update localStorage
       const updatedRecords = records.filter(record => record.id !== id);
+      setRecords(updatedRecords);
       localStorage.setItem('scrapRecords', JSON.stringify(updatedRecords));
+      
     } catch (err) {
       console.error('Error deleting record:', err);
-      // Fallback to local state update only
-      setRecords(prev => prev.filter(record => record.id !== id));
-      
-      // Update localStorage
+      // Fallback to local state update
       const updatedRecords = records.filter(record => record.id !== id);
+      setRecords(updatedRecords);
       localStorage.setItem('scrapRecords', JSON.stringify(updatedRecords));
     }
   };
 
-  if (loading && user) {
+  // Show loading while auth is initializing
+  if (authLoading) {
     return (
       <div className="loading-container">
         <div className="loading-spinner"></div>
-        <p>Loading records...</p>
+        <p>Initializing application...</p>
       </div>
     );
   }
+
+  // Show loading while data is loading (only if user exists)
+  if (user && dataLoading) {
+    return (
+      <div className="loading-container">
+        <div className="loading-spinner"></div>
+        <p>Loading your records...</p>
+      </div>
+    );
+  }
+
+  // Check for localStorage availability
+  const isLocalStorageAvailable = (() => {
+    try {
+      const test = '__test__';
+      localStorage.setItem(test, test);
+      localStorage.removeItem(test);
+      return true;
+    } catch (e) {
+      console.error('localStorage is not available:', e);
+      return false;
+    }
+  })();
 
   return (
     <div className="App">
       <Navigation />
       <div className="container">
+        {/* Show localStorage warning if needed */}
+        {!isLocalStorageAvailable && (
+          <div className="warning-banner">
+            <span>⚠️</span>
+            Your browser doesn't support local storage. Some features may be limited.
+          </div>
+        )}
+        
         {error && (
           <div className="error-banner">
+            <span>⚠️</span>
             {error}
           </div>
         )}
+        
         <Routes>
           {/* Public routes */}
           <Route path="/login" element={
